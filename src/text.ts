@@ -1447,6 +1447,23 @@ export function uriAt(line: string, col: number): string | null {
   return uriRun(line, col + 1);
 }
 
+/**
+ * Columns the chat draws before a row's text, which the reader's text leaves
+ * out: Pi's padding, and the indent a wrapped row of a list item hangs by.
+ *
+ * @param styled - The chat's own rendering of the row.
+ * @param text - The reader's text of it.
+ * @param pad - Columns Pi pads the chat with, which a blank row tells nothing of.
+ */
+export function rowPad(styled: string, text: string, pad: number): number {
+  const start = text.search(/[^ ]/);
+  if (start < 0) return pad;
+  for (const item of items(styled)) {
+    if (!("esc" in item) && item.text !== " ") return item.offset - start;
+  }
+  return pad;
+}
+
 /** An OSC 8 hyperlink, whose second field is the URL it opens and empty to close one. */
 const HYPERLINK = new RegExp(
   `^${ESC}\\]8;[^;]*;([^\\x07${ESC}]*)(?:\\x07|${ESC}\\\\)$`,
@@ -1458,7 +1475,7 @@ const HYPERLINK = new RegExp(
  * the URL is nowhere in the row's text that a cursor can reach.
  *
  * @param styled - The chat's own rendering of the row, escapes and Pi's pad included.
- * @param pad - Columns Pi pads the row's text with, which the reader's text leaves out.
+ * @param pad - Columns the row's text starts at, as `rowPad` reads them.
  * @param col - Offset in the reader's own text of the cell to test.
  */
 export function linkAt(

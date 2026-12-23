@@ -15,7 +15,6 @@ import {
   type TuiMouseEvent,
   type TuiMouseEventResult,
   visibleWidth,
-  wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 
 import {
@@ -33,7 +32,14 @@ import { compileSearch, matchesOnRow, scopeHolds } from "./search.ts";
 import { selectionBounds } from "./selection.ts";
 import type { FoldAllMode, FoldMode, State } from "./state.ts";
 import type { Range } from "./text.ts";
-import { clamp, HARD_BREAK, isBlankRow, selectionOnRow } from "./text.ts";
+import {
+  clamp,
+  HARD_BREAK,
+  isBlankRow,
+  rowPad,
+  selectionOnRow,
+  softBreak,
+} from "./text.ts";
 
 interface SliceRow {
   row: number;
@@ -407,12 +413,19 @@ function readBlock(
     return cached;
   }
   const drawn = rows.map(plain);
+  const breaks = readBreaks(child, drawn, width);
   const entry: BlockCache = {
     width,
     pad,
     rows: [...rows],
-    lines: drawn.map((line) => dedent(line, pad)),
-    breaks: readBreaks(child, drawn, width),
+    // A wrap drops the whitespace it breaks at, so what a row carried over
+    // starts with is the indent it hangs by, as a list item's rows do.
+    lines: drawn.map((line, row) =>
+      row > 0 && softBreak(breaks, row - 1)
+        ? line.trimStart()
+        : dedent(line, pad),
+    ),
+    breaks,
     nonBlank: drawn.some((line) => line.trim() !== ""),
     parts: readParts(child, width, rows.length),
   };
@@ -470,56 +483,35 @@ function stackOf(owner: object): {
 const WIDE_INDENT = 16;
 
 /**
- * Read the breaks of `narrow` into `breaks` from `offset`, one wrapped `wide`
- * row at a time.
+ * Read into `breaks` what joins the rows of `narrow` from `start` that the chat
+ * wrapped `wide` onto: they spell it out again, short of the whitespace each
+ * wrap dropped, which is what joins them back up.
  *
- * @returns How many `wide` rows the rows came from, or 0, with `breaks`
- *   untouched, when the two do not line up.
+ * @returns How many rows `wide` was wrapped onto, or 0, with `breaks`
+ *   untouched, when the rows are not its own.
  */
-function wrappedBreaks(
+function wrappedRows(
   breaks: string[],
-  offset: number,
+  start: number,
   narrow: readonly string[],
-  wide: readonly string[],
-  contentWidth: number,
+  wide: string,
 ): number {
-  const found: string[] = [];
-  let at = 0;
-  let used = 0;
-  for (const row of wide) {
-    // The segments the chat drew for this row, and the whitespace between them
-    // that its wrap dropped: that whitespace is what joins them back up.
-    const segments = wrapTextWithAnsi(row, contentWidth);
-    const gaps: string[] = [];
-    let end = 0;
-    for (let index = 0; index < segments.length; index++) {
-      // A segment after the first one lost the whitespace its wrap dropped;
-      // the first starts the row, indentation and all.
-      let start = end;
-      if (index > 0) {
-        while (start < row.length && /\s/.test(row[start] ?? "")) start++;
-      }
-      const segment = segments[index] ?? "";
-      if (!row.startsWith(segment, start)) return 0;
-      gaps.push(row.slice(end, start));
-      end = start + segment.length;
+  const joins: string[] = [];
+  let rest = wide;
+  for (let row = start; row < narrow.length; row++) {
+    const carried = row > start;
+    const drawn = narrow[row] ?? "";
+    const text = carried ? drawn.trimStart() : drawn;
+    const next = carried ? rest.trimStart() : rest;
+    if (!next.startsWith(text)) return 0;
+    if (carried) joins.push(rest.slice(0, rest.length - next.length));
+    rest = next.slice(text.length);
+    if (rest === "") {
+      for (const [at, join] of joins.entries()) breaks[start + at] = join;
+      return joins.length + 1;
     }
-    if (row.slice(end).trim() !== "") return 0;
-    if (at + segments.length > narrow.length) return 0;
-    for (let index = 0; index < segments.length; index++) {
-      if (narrow[at + index] !== segments[index]) return 0;
-      if (index > 0) found[at + index - 1] = gaps[index] ?? HARD_BREAK;
-    }
-    at += segments.length;
-    used++;
-    if (at === narrow.length) break;
   }
-  if (at !== narrow.length) return 0;
-  for (let index = 0; index < found.length; index++) {
-    const join = found[index];
-    if (join !== undefined) breaks[offset + index] = join;
-  }
-  return used;
+  return 0;
 }
 
 /**
@@ -557,15 +549,12 @@ function readBreaks(
  * Pi wraps every line of a leaf's own text as many times as the width needs, so
  * the wraps are not visible in the rows. The leaf is rendered once more at a
  * width its longest source line fits in, where each source line is one row, and
- * each of those rows is wrapped again at the chat's content width: the rows that
- * come back are the rows the chat shows, and the whitespace the wrap dropped is
- * what joins them.
+ * the rows the chat shows are matched against those.
  *
- * The rows are checked between the blank rows that separate them, so a table
- * laid out by width, or a list whose wrapped rows carry its continuation
- * indent, keeps only its own run of rows hard. A leaf that does not wrap one
- * text at all, or whose rows do not come back, keeps every break hard, which
- * reads exactly as it did before the reader knew about wraps.
+ * Both renders agree again at the next blank row after rows that do not line up,
+ * so a table laid out by width keeps only its own run of rows hard. A leaf that does not
+ * wrap one text at all, or whose rows do not come back, keeps every break hard,
+ * which reads exactly as it did before the reader knew about wraps.
  *
  * @param leaf - The leaf that rendered `lines`.
  * @param lines - Its rows, plain.
@@ -579,7 +568,6 @@ function leafBreaks(
   const breaks = new Array<string>(lines.length).fill(HARD_BREAK);
   if (leaf.text.trim() === "") return breaks;
   const margin = Math.max(0, Math.floor(leaf.paddingX));
-  const contentWidth = Math.max(1, width - margin * 2);
   const source = leaf.text.replace(/\t/g, "   ");
   const longest = Math.max(0, ...source.split("\n").map(visibleWidth));
   const wideWidth = Math.max(width, longest + margin * 2 + WIDE_INDENT);
@@ -590,25 +578,19 @@ function leafBreaks(
   const narrow = lines.map((line) => dedent(line, margin));
   let wideAt = 0;
   let row = 0;
-  while (row < narrow.length) {
-    if (isBlankRow(narrow, row)) {
+  while (row < narrow.length && wideAt < wide.length) {
+    const used = wrappedRows(breaks, row, narrow, wide[wideAt] ?? "");
+    if (used > 0) {
+      row += used;
+      wideAt++;
+    } else if (isBlankRow(narrow, row)) {
       row++;
-      continue;
+    } else if (isBlankRow(wide, wideAt)) {
+      wideAt++;
+    } else {
+      row = nextBlank(narrow, row);
+      wideAt = nextBlank(wide, wideAt);
     }
-    while (wideAt < wide.length && isBlankRow(wide, wideAt)) wideAt++;
-    let end = row;
-    while (end + 1 < narrow.length && !isBlankRow(narrow, end + 1)) end++;
-    const used = wrappedBreaks(
-      breaks,
-      row,
-      narrow.slice(row, end + 1),
-      wide.slice(wideAt),
-      contentWidth,
-    );
-    // A run of rows that does not come back has no counterpart to stay in step
-    // with; the next blank row is where both renders agree again.
-    wideAt = used > 0 ? wideAt + used : nextBlank(wide, wideAt);
-    row = end + 1;
   }
   return breaks;
 }
@@ -1179,7 +1161,13 @@ export function paintRows(
   const rows = slice.rows.map((row) =>
     row.styled === undefined
       ? paintRow(row, width, style)
-      : paintStyledRow(row.styled, row, width, style, slice.pad),
+      : paintStyledRow(
+          row.styled,
+          row,
+          width,
+          style,
+          rowPad(row.styled, row.text, slice.pad ?? 0),
+        ),
   );
   while (rows.length < height) rows.push(" ".repeat(width));
   return rows;

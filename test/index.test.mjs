@@ -90,7 +90,13 @@ import {
   searchPositions,
 } from "../src/search.ts";
 import { blockObject } from "../src/selection.ts";
-import { createState, scrollBy, setHeight, setLines } from "../src/state.ts";
+import {
+  clickAt,
+  createState,
+  scrollBy,
+  setHeight,
+  setLines,
+} from "../src/state.ts";
 import {
   fileAt,
   linkAt,
@@ -5019,6 +5025,86 @@ describe("vimify", () => {
         const joined = lines.map((line, row) => line + breaks[row]).join("");
         assert.ok(joined.includes(`\n${output}\n`), `expanded: ${expanded}`);
       }
+    });
+
+    test("a copy over a wrapped list leaves out the indent it hangs by", () => {
+      const source = [
+        "- A list item long enough that the chat has to wrap it twice at this width.",
+        "    - A nested item long enough that the chat has to wrap it as well.",
+        "- https://example.com/a/path/that/cannot/fit/one/row/anywhere",
+        "- A short item.",
+      ].join("\n");
+      const transcript = readChat(
+        container([new Markdown(source, 1, 0, PLAIN_MARKDOWN)]),
+        40,
+        1,
+      );
+      assert.ok(transcript.lines.length > 4, "the chat wrapped the items");
+      const state = createState(transcript.lines, {
+        breaks: transcript.breaks,
+        follow: false,
+      });
+      const { register } = ["select", "fileEnd", "lineEnd", "yank"].reduce(
+        (at, action) => runAction(at, action, recordingEffects()),
+        { ...state, cursor: { row: 0, col: 0 } },
+      );
+      assert.deepEqual(register, { text: source, shape: "char" });
+    });
+
+    test("motions, the paint and clicks step over the indent a row hangs by", () => {
+      const transcript = readChat(
+        container([
+          new Markdown(
+            "- abcdefghijklmnopqrstuvwxyz next",
+            1,
+            0,
+            PLAIN_MARKDOWN,
+          ),
+        ]),
+        20,
+        1,
+      );
+      const { lines, breaks, styled } = transcript;
+      assert.deepEqual(lines, ["- abcdefghijklmnop", "qrstuvwxyz next"]);
+      const start = {
+        ...createState(lines, { breaks, pad: 1, height: 4, follow: false }),
+        cursor: { row: 0, col: 2 },
+      };
+      const end = runAction(start, "wordEnd", recordingEffects());
+      assert.deepEqual(end.cursor, { row: 1, col: 9 }, "the word's own end");
+      const slice = visibleSlice(end);
+      for (const row of slice.rows) row.styled = styled[row.row];
+      const drawn = paintRows(slice, 20, 2, MARK_STYLE)[1];
+      assert.ok(drawn.startsWith("   qrstuvwxy[z]"), "the cell it is drawn at");
+      assert.deepEqual(
+        clickAt(start, { x: 12, y: 1 }, styled).cursor,
+        end.cursor,
+        "a click there lands on it",
+      );
+    });
+
+    test("a word pushed past a row it left blank stays on its line", () => {
+      const source = "abcdefghijklmnop abcdefghijklmnopqrstuvwxyz\n\nnext";
+      const { lines, breaks } = readChat(
+        container([new UserMessageComponent(source)]),
+        18,
+        1,
+      );
+      assert.equal(lines[2], "", "the row pi leaves blank");
+      const joined = lines.map((line, row) => line + breaks[row]).join("");
+      assert.equal(joined.trim(), source);
+    });
+
+    test("a code line too long for its indent's row keeps one line", () => {
+      const url = "https://example.com/a/path/that/cannot/fit/one/row/anywhere";
+      const source = ["```", "one", url, "```"].join("\n");
+      const { lines, breaks } = readChat(
+        container([new Markdown(source, 1, 0, PLAIN_MARKDOWN)]),
+        40,
+        1,
+      );
+      const joined = lines.map((line, index) => line + breaks[index]).join("");
+      assert.deepEqual(joined.split("\n").slice(1, 3), ["  one", `  ${url}`]);
     });
 
     test("a block the chat lays out by width keeps its own rows hard", () => {

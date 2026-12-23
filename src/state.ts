@@ -12,7 +12,7 @@ import type { Action } from "./keys.ts";
 import type { Register } from "./register.ts";
 import type { SearchPrompt } from "./search.ts";
 import type { Bounds, CharMotion, Pos } from "./text.ts";
-import { clamp } from "./text.ts";
+import { clamp, rowPad } from "./text.ts";
 
 export type Mode =
   | "normal"
@@ -502,7 +502,7 @@ export interface Click {
 
 /**
  * Put the cursor on the cell a click hit: the row drawn at the click's `y` and
- * the cell at column `x` of it. A row the chat drew (`styled`) starts `pad`
+ * the cell at column `x` of it. A row the chat drew (`styled`) starts some
  * columns in, which the reader's text leaves out, so a click there drops them
  * first.
  *
@@ -516,8 +516,10 @@ export function clickAt(
   styled: readonly string[],
 ): State {
   const row = clamp(state.top + click.y, 0, lastRow(state));
-  const pad = styled[row] === undefined ? 0 : state.pad;
-  const col = offsetAtColumn(state.lines[row] ?? "", click.x - pad);
+  const text = state.lines[row] ?? "";
+  const drawn = styled[row];
+  const pad = drawn === undefined ? 0 : rowPad(drawn, text, state.pad);
+  const col = offsetAtColumn(text, click.x - pad);
   return move(state, { row, col: clampCol(state, row, col) });
 }
 

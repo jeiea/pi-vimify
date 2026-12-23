@@ -76,6 +76,7 @@ import {
   paragraphBackward,
   paragraphForward,
   parseFileRef,
+  rowPad,
   searchStart,
   sentenceBackward,
   sentenceForward,
@@ -128,7 +129,9 @@ const SECTION_MOTIONS: Record<
 /** The target under the cursor: the link the chat drew, else the text of its line. */
 function uriUnder(state: State, styled: readonly string[]): string | null {
   const row = state.cursor.row;
-  const linked = linkAt(styled[row] ?? "", state.pad, state.cursor.col);
+  const drawn = styled[row] ?? "";
+  const pad = rowPad(drawn, state.lines[row] ?? "", state.pad);
+  const linked = linkAt(drawn, pad, state.cursor.col);
   if (linked !== null) return targetOf(linked);
   const line = lineAt(state.lines, state.breaks, row);
   return uriAt(line.text, lineOffset(line, state.cursor));
