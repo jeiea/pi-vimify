@@ -4,7 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { describe } from "node:test";
 
-import { initTheme } from "@earendil-works/pi-coding-agent";
+import {
+  AssistantMessageComponent,
+  createBashToolDefinition,
+  initTheme,
+  ToolExecutionComponent,
+  UserMessageComponent,
+} from "@earendil-works/pi-coding-agent";
 import {
   CURSOR_MARKER,
   decodeKittyPrintable,
@@ -4957,6 +4963,62 @@ describe("vimify", () => {
       const transcript = readChat(container([wrapped]), 20, 1);
       assert.equal(transcript.lines.length, 3);
       assert.deepEqual(transcript.breaks, [" ", " ", "\n"]);
+    });
+
+    test("each text a message stacks rejoins the lines it was written on", () => {
+      const [thought, answer, question] = [
+        "A thought the model wrote on one line that the chat has to wrap.",
+        "An answer it wrote on one line that the chat has to wrap as well.\nIts own second line.",
+        "A question the user typed on one line that the chat has to wrap.",
+      ];
+      const transcript = readChat(
+        container([
+          new UserMessageComponent(question),
+          new AssistantMessageComponent({
+            content: [
+              { type: "thinking", thinking: thought },
+              { type: "text", text: answer },
+            ],
+            stopReason: "stop",
+          }),
+        ]),
+        40,
+        1,
+      );
+      const joined = transcript.lines
+        .map((line, index) => line + transcript.breaks[index])
+        .join("");
+      assert.deepEqual(joined.trim().split(/\n{2,}/), [
+        question,
+        thought,
+        answer,
+      ]);
+    });
+
+    test("a tool's output rejoins its lines, folded or open", () => {
+      const output = [
+        "An output line long enough that the chat has to wrap it.",
+        "The next line of the output.",
+      ].join("\n");
+      const tool = new ToolExecutionComponent(
+        "bash",
+        "call",
+        { command: "run" },
+        undefined,
+        createBashToolDefinition("/"),
+        { requestRender() {} },
+        "/",
+      );
+      tool.updateResult({
+        content: [{ type: "text", text: output }],
+        isError: false,
+      });
+      for (const expanded of [false, true]) {
+        tool.setExpanded(expanded);
+        const { lines, breaks } = readChat(container([tool]), 40, 1);
+        const joined = lines.map((line, row) => line + breaks[row]).join("");
+        assert.ok(joined.includes(`\n${output}\n`), `expanded: ${expanded}`);
+      }
     });
 
     test("a block the chat lays out by width keeps its own rows hard", () => {

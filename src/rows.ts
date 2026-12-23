@@ -225,9 +225,11 @@ export function plain(line: string): string {
   return line.replace(ESCAPE, "").trimEnd();
 }
 
-const isComponent = (
-  value: unknown,
-): value is { render(width: number): string[] } =>
+interface Component {
+  render(width: number): string[];
+}
+
+const isComponent = (value: unknown): value is Component =>
   typeof value === "object" &&
   value !== null &&
   typeof (value as { render?: unknown }).render === "function";
@@ -390,7 +392,7 @@ function readParts(child: object, width: number, rows: number): unknown[] {
  * still invalidates the cache on the next frame.
  */
 function readBlock(
-  child: object,
+  child: Component,
   rows: readonly string[],
   width: number,
   pad: number,
@@ -404,20 +406,14 @@ function readBlock(
   ) {
     return cached;
   }
-  const lines = new Array<string>(rows.length);
-  let nonBlank = false;
-  for (let index = 0; index < rows.length; index++) {
-    const stripped = plain(rows[index]);
-    if (!nonBlank && stripped.trim() !== "") nonBlank = true;
-    lines[index] = pad > 0 ? dedent(stripped, pad) : stripped;
-  }
+  const drawn = rows.map(plain);
   const entry: BlockCache = {
     width,
     pad,
     rows: [...rows],
-    lines,
-    breaks: readBreaks(child, lines, width, pad),
-    nonBlank,
+    lines: drawn.map((line) => dedent(line, pad)),
+    breaks: readBreaks(child, drawn, width),
+    nonBlank: drawn.some((line) => line.trim() !== ""),
     parts: readParts(child, width, rows.length),
   };
   blockCache.set(child, entry);
@@ -425,29 +421,46 @@ function readBlock(
 }
 
 /** A leaf that renders its rows from one text, as pi's `Markdown` and `Text` do. */
-interface TextLeaf {
+interface TextLeaf extends Component {
   readonly text: string;
   readonly paddingX: number;
-  render(width: number): string[];
-}
-
-/** Whether `owner` is a leaf that wraps one text, whose soft wraps are knowable. */
-function isTextLeaf(owner: object): owner is TextLeaf {
-  const value = owner as { text?: unknown; paddingX?: unknown };
-  return typeof value.text === "string" && typeof value.paddingX === "number";
 }
 
 /**
- * The text leaf `owner` draws, following the wrappers that only forward
- * rendering, as pi's `MouseRegion` does around a thinking block.
+ * `owner` as a leaf that wraps one text, whose soft wraps are knowable. Pi's
+ * preview of a folded tool's output keeps its text among its `options`.
  */
-function textLeafOf(owner: object): TextLeaf | undefined {
-  let at: unknown = owner;
-  while (typeof at === "object" && at !== null) {
-    if (isTextLeaf(at)) return at;
-    at = (at as { child?: unknown }).child;
-  }
+function textLeafOf(owner: Component): TextLeaf | undefined {
+  const { text, paddingX, options } = owner as {
+    text?: unknown;
+    paddingX?: unknown;
+    options?: { text?: unknown };
+  };
+  const render = (width: number): string[] => owner.render(width);
+  if (typeof text === "string" && typeof paddingX === "number")
+    return { text, paddingX, render };
+  if (typeof options?.text === "string")
+    return { text: options.text, paddingX: 0, render };
   return undefined;
+}
+
+/**
+ * The components `owner` stacks, top first, and the space it leaves around
+ * them, as pi's `Box` does around a tool's output. A wrapper that only forwards
+ * rendering, as pi's `MouseRegion` does around a thinking block, stacks one.
+ */
+function stackOf(owner: object): {
+  readonly parts: readonly Component[];
+  readonly paddingX: number;
+  readonly paddingY: number;
+} {
+  const {
+    child,
+    paddingX = 0,
+    paddingY = 0,
+  } = owner as { child?: unknown; paddingX?: number; paddingY?: number };
+  const stacked = isContainer(owner) ? owner.children : [child];
+  return { parts: stacked.filter(isComponent), paddingX, paddingY };
 }
 
 /**
@@ -510,7 +523,36 @@ function wrappedBreaks(
 }
 
 /**
- * What joins each pair of `lines`, the rows one leaf rendered and dedented.
+ * What joins each pair of `rows`, as `owner` rendered them at `width`.
+ *
+ * A message stacks a text per part, so each is read on its own rows. A block
+ * that draws more rows than its parts do keeps every break hard.
+ */
+function readBreaks(
+  owner: Component,
+  rows: readonly string[],
+  width: number,
+): readonly string[] {
+  const leaf = textLeafOf(owner);
+  if (leaf !== undefined) return leafBreaks(leaf, rows, width);
+  const { parts, paddingX, paddingY } = stackOf(owner);
+  const inner = Math.max(1, width - paddingX * 2);
+  const heights = parts.map((part) => part.render(inner).length);
+  const height = heights.reduce((sum, next) => sum + next, paddingY * 2);
+  if (height !== rows.length) return rows.map(() => HARD_BREAK);
+  let from = paddingY;
+  const inside = parts.flatMap((part, index) => {
+    const to = from + (heights[index] ?? 0);
+    const drawn = rows.slice(from, to).map((row) => dedent(row, paddingX));
+    from = to;
+    return readBreaks(part, drawn, inner);
+  });
+  const edge = new Array<string>(paddingY).fill(HARD_BREAK);
+  return [...edge, ...inside, ...edge];
+}
+
+/**
+ * What joins each pair of `lines`, the rows one leaf rendered.
  *
  * Pi wraps every line of a leaf's own text as many times as the width needs, so
  * the wraps are not visible in the rows. The leaf is rendered once more at a
@@ -525,20 +567,17 @@ function wrappedBreaks(
  * text at all, or whose rows do not come back, keeps every break hard, which
  * reads exactly as it did before the reader knew about wraps.
  *
- * @param owner - The leaf that rendered `lines`.
- * @param lines - Its rows, dedented by `pad`.
- * @param width - Width the chat renders at.
- * @param pad - Columns of Pi's padding `lines` leaves out.
+ * @param leaf - The leaf that rendered `lines`.
+ * @param lines - Its rows, plain.
+ * @param width - Width it rendered them at.
  */
-function readBreaks(
-  owner: object,
+function leafBreaks(
+  leaf: TextLeaf,
   lines: readonly string[],
   width: number,
-  pad: number,
 ): readonly string[] {
   const breaks = new Array<string>(lines.length).fill(HARD_BREAK);
-  const leaf = textLeafOf(owner);
-  if (leaf === undefined || leaf.text.trim() === "") return breaks;
+  if (leaf.text.trim() === "") return breaks;
   const margin = Math.max(0, Math.floor(leaf.paddingX));
   const contentWidth = Math.max(1, width - margin * 2);
   const source = leaf.text.replace(/\t/g, "   ");
@@ -548,7 +587,7 @@ function readBreaks(
   // The chat's own rows come from a render at its width; put that render back
   // so the next frame reads it from the leaf's cache instead of wrapping twice.
   leaf.render(width);
-  const narrow = lines.map((line) => dedent(line, Math.max(0, margin - pad)));
+  const narrow = lines.map((line) => dedent(line, margin));
   let wideAt = 0;
   let row = 0;
   while (row < narrow.length) {
