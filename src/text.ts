@@ -80,6 +80,20 @@ export function lineAt(
   return { start, end, text, starts };
 }
 
+/** Last row of the `count` lines that start with the one `row` belongs to. */
+export function lastRowOfLines(
+  lines: readonly string[],
+  breaks: Breaks,
+  row: number,
+  count: number,
+): number {
+  let { end } = lineAt(lines, breaks, row);
+  for (let line = 1; line < count && end + 1 < lines.length; line++) {
+    end = lineAt(lines, breaks, end + 1).end;
+  }
+  return end;
+}
+
 /** Where `pos` falls in the text of its line. */
 export function lineOffset(line: Line, pos: Pos): number {
   return (line.starts[pos.row - line.start] ?? 0) + pos.col;
@@ -349,22 +363,32 @@ export const classAt: ClassAt = (lines, pos) =>
   charClass(lines[pos.row]?.[pos.col]);
 
 /**
- * Class of the character at `pos` as the word motions read it: a wrap inside
- * one word is no separator, so the word carries on at the next row's first
- * character, while any other break or the buffer's end reads as whitespace.
+ * Where the character at `pos` is, as the word motions read it: a wrap inside
+ * one word is no separator, so a row's end carries on at the next row's first
+ * character. Null at any other break and at the buffer's end.
  */
-function wrappedClassAt(
+function wrappedPos(
+  lines: readonly string[],
+  breaks: Breaks,
+  pos: Pos,
+): Pos | null {
+  let at = pos;
+  while (at.col >= (lines[at.row]?.length ?? 0)) {
+    if (breaks[at.row] !== "" || at.row + 1 >= lines.length) return null;
+    at = { row: at.row + 1, col: 0 };
+  }
+  return at;
+}
+
+/** Class of the character `wrappedPos` finds; where it finds none reads as whitespace. */
+export function wrappedClassAt(
   classOf: ClassAt,
   lines: readonly string[],
   breaks: Breaks,
   pos: Pos,
 ): number {
-  let at = pos;
-  while (at.col >= (lines[at.row]?.length ?? 0)) {
-    if (breaks[at.row] !== "" || at.row + 1 >= lines.length) return 0;
-    at = { row: at.row + 1, col: 0 };
-  }
-  return classOf(lines, at);
+  const at = wrappedPos(lines, breaks, pos);
+  return at === null ? 0 : classOf(lines, at);
 }
 
 /** Class of the character at `pos` for WORDS, where only blanks separate. */
@@ -402,11 +426,9 @@ export function wordForward(
   }
   for (;;) {
     if (pos === null) return lastPos(lines);
-    if (
-      isEmptyRow(lines, pos.row) ||
-      wrappedClassAt(classOf, lines, breaks, pos) !== 0
-    )
-      return pos;
+    const at = wrappedPos(lines, breaks, pos);
+    if (at !== null && classOf(lines, at) !== 0) return at;
+    if (isEmptyRow(lines, pos.row)) return pos;
     pos = nextPos(lines, pos);
   }
 }

@@ -34,6 +34,7 @@ import {
   bigClassAt,
   classAt,
   FORWARD_CHAR_MOTIONS,
+  lastRowOfLines,
   lineAt,
   OPPOSITE_CHAR_MOTION,
   searchStart,
@@ -348,7 +349,10 @@ function handleOperatorKey(
       clearOperator(moved),
       effects,
       operator.action,
-      rowsRange(state.cursor.row, state.cursor.row + times - 1),
+      rowsRange(
+        state.cursor.row,
+        lastRowOfLines(state.lines, state.breaks, state.cursor.row, times),
+      ),
     );
   }
   // The percent jump is absolute, so a repeated motion would not scale it.

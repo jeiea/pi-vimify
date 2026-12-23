@@ -50,6 +50,7 @@ import {
   section,
 } from "./state.ts";
 import type {
+  Breaks,
   CharHit,
   CharMotion,
   ClassAt,
@@ -65,6 +66,7 @@ import {
   FORWARD_CHAR_MOTIONS,
   fileAt,
   isUri,
+  lastRowOfLines,
   lineAt,
   lineOffset,
   linePos,
@@ -87,6 +89,7 @@ import {
   wordEnd,
   wordEndBackward,
   wordForward,
+  wrappedClassAt,
 } from "./text.ts";
 
 /** Where a keymap may dispatch an action. */
@@ -197,7 +200,7 @@ export function motionTarget(
     const next = motion({ ...state, cursor: pos, wantCol: want }, action);
     if (next === null) return step === 0 ? null : { pos, ranOut };
     if (action === "wordNext" || action === "bigWordNext") {
-      ranOut = !hasWordAfter(state.lines, pos, classOf);
+      ranOut = !hasWordAfter(state.lines, state.breaks, pos, classOf);
     }
     pos = next;
     want = next.want ?? null;
@@ -208,16 +211,18 @@ export function motionTarget(
 /** Whether the buffer holds a word after the run `from` sits in. */
 function hasWordAfter(
   lines: readonly string[],
+  breaks: Breaks,
   from: Pos,
   classOf: ClassAt,
 ): boolean {
-  const cls = classOf(lines, from);
+  const at = (pos: Pos): number => wrappedClassAt(classOf, lines, breaks, pos);
+  const cls = at(from);
   let pos = nextPos(lines, from);
-  while (pos !== null && cls !== 0 && classOf(lines, pos) === cls) {
+  while (pos !== null && cls !== 0 && at(pos) === cls) {
     pos = nextPos(lines, pos);
   }
   for (; pos !== null; pos = nextPos(lines, pos)) {
-    if (classOf(lines, pos) !== 0) return true;
+    if (at(pos) !== 0) return true;
   }
   return false;
 }
@@ -298,7 +303,11 @@ function counted(
       return yanked(
         state,
         effects,
-        rowsText(state, row, row + count - 1),
+        rowsText(
+          state,
+          row,
+          lastRowOfLines(state.lines, state.breaks, row, count),
+        ),
         "line",
       );
     }

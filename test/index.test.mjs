@@ -9832,6 +9832,11 @@ describe("vimify", () => {
     /** The text a run of actions copied. */
     const copied = (state, ...actions) => ran(state, ...actions).effect?.text;
 
+    /** The text a run of key tokens copied. */
+    const copiedBy = (state, tokens) =>
+      tokens.reduce(({ state }, token) => hit(state, token, keymap), { state })
+        .effect.text;
+
     /** Send the character that answers a waiting mark key; characters are not bound. */
     const mark = (state, char) => hit(state, char, keymap).state;
 
@@ -9872,6 +9877,21 @@ describe("vimify", () => {
         1,
         "the yank leaves the cursor where it was",
       );
+    });
+
+    test("a counted line yank counts lines, not the rows they wrapped onto", () => {
+      const both =
+        "The quick brown fox jumps over the lazy dog and keeps running.\nA second line.\n";
+      const inside = reader(PROSE, PROSE_BREAKS, { row: 1, col: 3 });
+      assert.equal(run(inside, "yankLine", 2).effect.text, both);
+      const twice = [String(2), ...tokensOf("yankLine")];
+      assert.equal(copiedBy(inside, twice), both, "typed as an operator");
+    });
+
+    test("a yank to the next word takes a wrapped last word whole", () => {
+      const last = reader(["super", "cali"], ["", "\n"]);
+      const toNextWord = [...tokensOf("yank"), ...tokensOf("wordNext")];
+      assert.equal(copiedBy(last, toNextWord), "supercali");
     });
 
     test("down and up move by line, not by row", () => {
@@ -9946,6 +9966,11 @@ describe("vimify", () => {
         { row: 1, col: 15 },
         "the motion skips the whole identifier",
       );
+    });
+
+    test("the next word starts on its own character past a wrap", () => {
+      const path = reader(["src", "", "/main"], ["", "", "\n"]);
+      assert.deepEqual(ran(path, "wordNext").state.cursor, { row: 2, col: 0 });
     });
 
     test("a character motion reaches a character on a later row of the line", () => {
